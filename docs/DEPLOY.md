@@ -66,7 +66,7 @@ A borda de produção **depende do ambiente** (ver [adr/0006-borda-canonica.md](
 
 ## 4. Dados / acervo
 
-O roteiro de carga e de troca completa do acervo está em [../tools/db-refresh.md](../tools/db-refresh.md). Em homologação, vale o §4.1 abaixo. Sempre faça backup antes (§4.1, passo 2).
+O roteiro de carga e de troca completa do acervo está em [../tools/db-refresh.md](../tools/db-refresh.md). Em homologação, vale o §4.1 abaixo; o §4.3 é a alternativa que troca a carga da planilha pela restauração de um arquivo com o acervo já carregado. Sempre faça backup antes (§4.1, passo 2).
 
 A carga usa o comando direto, com a aba de dados e `--skip-red` (a curadoria pinta de vermelho o que sai do acervo). Primeiro a simulação, depois a carga:
 
@@ -390,6 +390,61 @@ Esperado (ensaio): `grep -c ERROR` = 0; o `REVOKE` roda em silêncio (`-q`); `do
 - Sobram a extensão `unaccent` e a configuração `portuguese_unaccent`. Não atrapalham: a seção 1 as reaproveita.
 
 **Não use** um `.sql` em texto sem `--clean` por cima de banco com dados (era o que o `make restore` antigo imprimia). No ensaio de 23/09, deu 117 erros com código de saída 0: o banco continuou com o acervo novo, e só a lista de erros na tela mostrava o problema. Pior: ele roda os `setval` do backup e dessincroniza as sequências, e as próximas inserções colidiriam com materiais que já existem.
+
+### 4.3 Carga pelo arquivo do acervo (alternativa à planilha)
+
+**O que é.** Em vez de carregar a planilha pelo importador (§4.1, passos 5 a 8), a TI restaura um arquivo com os 1089 materiais já carregados. O resultado é o mesmo banco do §4.1. Todo o resto do §4.1 continua igual: pré-requisitos, passos 0 a 4 e 9 a 12, e o caminho de volta do §4.2.
+
+**Arquivos**, enviados com a solicitação e copiados para a pasta do clone com estes nomes exatos:
+
+- `BDLP_acervo_1089_v12.1_a272461_2026-10-07.dump` — sha256 `70f126d6dc454c87b496ac20bda7efeb7070411bd8f19c68f4851342a217d087`.
+- `conferir-ids-acervo.sql` — sha256 `1227afa7b265ad327203eee59310203da0246d7181592827ea92f94ed463b23c`.
+
+**O que o arquivo contém.** Só a tabela de materiais (`nr_document`, 1089 linhas) e o contador dela (`nr_document_seq`). Não contém a tabela de usuários do Nou-Rau, nem senhas, sessões, logs, estatísticas ou configuração. Também não contém a classificação (coleções, tipos, assuntos): ela vem do script de migração, nos passos 3 e 10, como no §4.1. Por isso a restauração não muda contas, senhas nem vínculos de usuário da VM.
+
+**Por que a conferência de ids.** Cada material aponta para a sua coleção, tipo, assunto e categoria por número (id). O arquivo traz os números do banco em que foi gerado. O `conferir-ids-acervo.sql` confere, só lendo, se esses 78 números existem na VM com os mesmos nomes. Se não existirem, os materiais cairiam na coleção errada sem nenhum erro na tela. Por isso o passo B vem antes de qualquer limpeza.
+
+**Como foi ensaiado.** Em 07/10/2026, numa stack descartável: banco no estado v11 (o mesmo ponto de partida do ensaio do §4.1), com contas de teste diferentes das de desenvolvimento na tabela de usuários; portal novo construído do commit `a272461`. Os passos 0, 2, 3 e 4 do §4.1, depois A a D abaixo, depois 9, 10 e 11 do §4.1, com os comandos copiados deste arquivo. A tabela de usuários e os vínculos de usuário ficaram idênticos antes e depois da restauração. Todas as tabelas de acervo e de classificação ficaram iguais às do banco de referência, exceto a data de criação das três subcoleções novas, que é a hora em que a seção 1 roda. Depois, a volta do §4.2 (método A) devolveu 982 materiais e 14 assuntos, com a tabela de usuários intacta. Valem as mesmas simulações do §4.1 ("Como foi ensaiado").
+
+**Ordem.** Pré-requisitos e passos 0 a 4 do §4.1, **incluindo o backup do passo 2, que é obrigatório**: é ele que permite voltar atrás (§4.2). Depois, os passos A a D abaixo, no lugar dos passos 5 a 8. Depois, os passos 9 a 12 do §4.1.
+
+**Passo A — Conferir os arquivos.**
+
+```bash
+sha256sum BDLP_acervo_1089_v12.1_a272461_2026-10-07.dump conferir-ids-acervo.sql
+```
+
+Esperado: os dois sha256 do início desta seção. Outro valor: o arquivo não é o enviado; pare.
+
+**Passo B — Conferir os ids** (depois da seção 1 do passo 3; antes de apagar qualquer coisa).
+
+```bash
+docker compose --env-file .env -f docker/docker-compose.yml exec -T postgres psql -U php -d nourau -v ON_ERROR_STOP=1 < conferir-ids-acervo.sql
+```
+
+Esperado: `divergencias` = `0` e `detalhe` vazio. Qualquer outro número: **pare**. Não limpe o acervo. Devolva a saída (a coluna `detalhe` diz quais ids não bateram) e use a carga pela planilha (§4.1, passos 5 a 8), que resolve os ids pelo nome.
+
+**Passo C — Limpar o acervo antigo** (o mesmo comando do §4.1, passo 7).
+
+```bash
+docker compose --env-file .env -f docker/docker-compose.yml exec -T postgres psql -U php -d nourau -v ON_ERROR_STOP=1 -c "TRUNCATE TABLE nr_document RESTART IDENTITY;" -c "SELECT setval('nr_document_seq', 1, false);" -c "SELECT count(*) FROM nr_document;"
+```
+
+Esperado: `TRUNCATE TABLE`, `setval` = 1 e `count` = 0.
+
+**Passo D — Restaurar o acervo.**
+
+```bash
+docker compose --env-file .env -f docker/docker-compose.yml exec -T postgres pg_restore -U php -d nourau --data-only --single-transaction --exit-on-error < BDLP_acervo_1089_v12.1_a272461_2026-10-07.dump
+docker compose --env-file .env -f docker/docker-compose.yml exec -T postgres psql -U php -d nourau -c "SELECT count(*) AS docs FROM nr_document;" -c "SELECT last_value AS sequencia FROM nr_document_seq;" -c "SELECT count(*) AS sem_busca FROM nr_document WHERE busca IS NULL;"
+```
+
+Esperado: o `pg_restore` não imprime nada; `docs` 1089; `sequencia` 1089; `sem_busca` 0 (a coluna de busca é calculada pelo banco na entrada; ela não vem no arquivo).
+
+- O `pg_restore` roda numa transação única: se falhar, nada entra, e o acervo fica vazio, como depois do passo C. Pare e devolva a saída. Para voltar, use o §4.2.
+- O passo D não mexe em contas: a conferência de `users` continua sendo a do passo 10 (`portal_reader_le_users` = `f` no fim da seção 1).
+
+Depois, siga o §4.1 a partir do passo 9. As saídas esperadas são as mesmas: no passo 9, `Documentos totais: 1089`, `Assuntos: 16` e 69/293/617/110 por coleção; no passo 10, a seção 2 remove Documentos Normativos e Vídeos e ficam 24 subcoleções; no passo 11, os mesmos números (`1089 documentos`, `46 documentos` duas vezes, `529 documentos` duas vezes, `3 documentos`). No que devolver ao Bernardo, troque os arquivos `dryrun_…txt` e `carga_…txt` pela saída dos passos A a D.
 
 ## 5. Checklist de segurança (antes de expor fora do laptop)
 
