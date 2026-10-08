@@ -397,21 +397,21 @@ Esperado (ensaio): `grep -c ERROR` = 0; o `REVOKE` roda em silêncio (`-q`); `do
 
 **Arquivos**, enviados com a solicitação e copiados para a pasta do clone com estes nomes exatos:
 
-- `BDLP_acervo_1089_v12.1_a272461_2026-10-07.dump` — sha256 `70f126d6dc454c87b496ac20bda7efeb7070411bd8f19c68f4851342a217d087`.
+- `BDLP_acervo_1089_v12.1_a272461_2026-10-07.sql` — sha256 `e9d1e2136f124482d7186b42fe249fd7d5153906f0de35fb021dc4eda3788147` (1.391.560 bytes; texto, aplicado com `psql`).
 - `conferir-ids-acervo.sql` — sha256 `1227afa7b265ad327203eee59310203da0246d7181592827ea92f94ed463b23c`.
 
 **O que o arquivo contém.** Só a tabela de materiais (`nr_document`, 1089 linhas) e o contador dela (`nr_document_seq`). Não contém a tabela de usuários do Nou-Rau, nem senhas, sessões, logs, estatísticas ou configuração. Também não contém a classificação (coleções, tipos, assuntos): ela vem do script de migração, nos passos 3 e 10, como no §4.1. Por isso a restauração não muda contas, senhas nem vínculos de usuário da VM.
 
 **Por que a conferência de ids.** Cada material aponta para a sua coleção, tipo, assunto e categoria por número (id). O arquivo traz os números do banco em que foi gerado. O `conferir-ids-acervo.sql` confere, só lendo, se esses 78 números existem na VM com os mesmos nomes. Se não existirem, os materiais cairiam na coleção errada sem nenhum erro na tela. Por isso o passo B vem antes de qualquer limpeza.
 
-**Como foi ensaiado.** Em 07/10/2026, numa stack descartável: banco no estado v11 (o mesmo ponto de partida do ensaio do §4.1), com contas de teste diferentes das de desenvolvimento na tabela de usuários; portal novo construído do commit `a272461`. Os passos 0, 2, 3 e 4 do §4.1, depois A a D abaixo, depois 9, 10 e 11 do §4.1, com os comandos copiados deste arquivo. A tabela de usuários e os vínculos de usuário ficaram idênticos antes e depois da restauração. Todas as tabelas de acervo e de classificação ficaram iguais às do banco de referência, exceto a data de criação das três subcoleções novas, que é a hora em que a seção 1 roda. Depois, a volta do §4.2 (método A) devolveu 982 materiais e 14 assuntos, com a tabela de usuários intacta. Valem as mesmas simulações do §4.1 ("Como foi ensaiado").
+**Como foi ensaiado.** Em 07/10/2026, duas vezes, em stacks descartáveis: banco no estado v11 (o mesmo ponto de partida do ensaio do §4.1), com contas de teste diferentes das de desenvolvimento na tabela de usuários; portal novo construído do commit `a272461`. Os passos 0, 2, 3 e 4 do §4.1, depois A a D abaixo, depois 9, 10 e 11 do §4.1, com os comandos copiados deste arquivo. A primeira vez com o arquivo no formato custom do `pg_dump` (`pg_restore`); a segunda com o mesmo conteúdo em texto, o `.sql` acima, que é o que a TI recebe. A tabela de usuários e os vínculos de usuário ficaram idênticos antes e depois da restauração. Todas as tabelas de acervo e de classificação ficaram iguais às do banco de referência, exceto a data de criação das três subcoleções novas, que é a hora em que a seção 1 roda. Depois, a volta do §4.2 (método A) devolveu 982 materiais e 14 assuntos, com a tabela de usuários intacta. Valem as mesmas simulações do §4.1 ("Como foi ensaiado").
 
 **Ordem.** Pré-requisitos e passos 0 a 4 do §4.1, **incluindo o backup do passo 2, que é obrigatório**: é ele que permite voltar atrás (§4.2). Depois, os passos A a D abaixo, no lugar dos passos 5 a 8. Depois, os passos 9 a 12 do §4.1.
 
 **Passo A — Conferir os arquivos.**
 
 ```bash
-sha256sum BDLP_acervo_1089_v12.1_a272461_2026-10-07.dump conferir-ids-acervo.sql
+sha256sum BDLP_acervo_1089_v12.1_a272461_2026-10-07.sql conferir-ids-acervo.sql
 ```
 
 Esperado: os dois sha256 do início desta seção. Outro valor: o arquivo não é o enviado; pare.
@@ -435,13 +435,14 @@ Esperado: `TRUNCATE TABLE`, `setval` = 1 e `count` = 0.
 **Passo D — Restaurar o acervo.**
 
 ```bash
-docker compose --env-file .env -f docker/docker-compose.yml exec -T postgres pg_restore -U php -d nourau --data-only --single-transaction --exit-on-error < BDLP_acervo_1089_v12.1_a272461_2026-10-07.dump
+docker compose --env-file .env -f docker/docker-compose.yml exec -T postgres psql -U php -d nourau -v ON_ERROR_STOP=1 --single-transaction -q < BDLP_acervo_1089_v12.1_a272461_2026-10-07.sql
 docker compose --env-file .env -f docker/docker-compose.yml exec -T postgres psql -U php -d nourau -c "SELECT count(*) AS docs FROM nr_document;" -c "SELECT last_value AS sequencia FROM nr_document_seq;" -c "SELECT count(*) AS sem_busca FROM nr_document WHERE busca IS NULL;"
 ```
 
-Esperado: o `pg_restore` não imprime nada; `docs` 1089; `sequencia` 1089; `sem_busca` 0 (a coluna de busca é calculada pelo banco na entrada; ela não vem no arquivo).
+Esperado (ensaio): no primeiro comando, só duas tabelinhas, `set_config` (vazio) e `setval` = 1089; nenhuma linha `ERROR`. No segundo, `docs` 1089; `sequencia` 1089; `sem_busca` 0 (a coluna de busca é calculada pelo banco na entrada; ela não vem no arquivo).
 
-- O `pg_restore` roda numa transação única: se falhar, nada entra, e o acervo fica vazio, como depois do passo C. Pare e devolva a saída. Para voltar, use o §4.2.
+- O `psql` roda numa transação única e para no primeiro erro: se falhar, nada entra, e o acervo fica vazio, como depois do passo C. Pare e devolva a saída. Para voltar, use o §4.2.
+- O arquivo é só `COPY` de `nr_document` e o `setval` da sequência; não tem `CREATE`, `DROP` nem `TRUNCATE`. É por isso que o passo C vem antes: sem ele, o `COPY` bate nos ids antigos e o `psql` para com erro de chave duplicada, sem mudar nada.
 - O passo D não mexe em contas: a conferência de `users` continua sendo a do passo 10 (`portal_reader_le_users` = `f` no fim da seção 1).
 
 Depois, siga o §4.1 a partir do passo 9. As saídas esperadas são as mesmas: no passo 9, `Documentos totais: 1089`, `Assuntos: 16` e 69/293/617/110 por coleção; no passo 10, a seção 2 remove Documentos Normativos e Vídeos e ficam 24 subcoleções; no passo 11, os mesmos números (`1089 documentos`, `46 documentos` duas vezes, `529 documentos` duas vezes, `3 documentos`). No que devolver ao Bernardo, troque os arquivos `dryrun_…txt` e `carga_…txt` pela saída dos passos A a D.
